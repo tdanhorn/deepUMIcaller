@@ -1,16 +1,16 @@
 process CALLING_VARDICT {
     tag "$meta.id"
     label 'process_very_high'
-    
+
     conda "bioconda::vardict-java=1.8.3"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'https://depot.galaxyproject.org/singularity/vardict-java:1.8.3--hdfd78af_0' :
-        'biocontainers/vardict-java:1.8.3--hdfd78af_0' }"    
+        'biocontainers/vardict-java:1.8.3--hdfd78af_0' }"
 
     input:
-    tuple val(meta) , path(bam), path(bam_index), path (targets_file)
-    path fasta
-    path fasta_dir
+    tuple val(meta), path(bam), path(bam_index), path (targets_file)
+    path fasta    , stageAs: 'genome.fasta'
+    path fasta_fai, stageAs: 'genome.fasta.fai'
 
     output:
     tuple val(meta), path("*.vcf")                   , emit: vcf
@@ -33,18 +33,18 @@ process CALLING_VARDICT {
     # Split the file into chunks with the calculated number of lines
     split -l \${lines_per_chunk} ${targets_file} chunk_
 
-    echo "Bed splitted in chunks. Running vardict-java..."
+    echo "Bed split in chunks. Running vardict-java..."
 
     # Process each chunk in parallel
     for chunk in chunk_*; do
-        vardict-java -G ${fasta_dir}/${fasta} \
+        vardict-java -G genome.fasta \
             -N ${prefix} -b ${bam} \
             -c 1 -S 2 -E 3 -g 4 \
             $args \
             -th 1 \
             \$chunk > \${chunk}.raw.tsv &
     done
-    
+
     # Wait for all parallel processes to finish
     wait
 
@@ -110,7 +110,7 @@ process CALLING_VARDICT {
 
     # Cleanup intermediate files
     rm chunk_*
-    
+
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         vardict-java: 1.8.3

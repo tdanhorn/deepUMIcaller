@@ -16,7 +16,7 @@ workflow BAM_CALL_VARDICT_PARALLEL {
     take:
     bam_bai_bed   // channel: [ val(meta), path(bam), path(bai), path(bed) ]
     fasta         // path: reference fasta
-    fasta_dir     // path: directory containing reference fasta
+    fasta_fai     // path: index of reference fasta
 
     main:
     ch_versions = channel.empty()
@@ -35,7 +35,7 @@ workflow BAM_CALL_VARDICT_PARALLEL {
     //
     SPLIT_BED.out.chunks
         .transpose()  // Flatten list of chunks: [meta, [chunk1, chunk2, ...]] -> [meta, chunk1], [meta, chunk2], ...
-        .map { meta, chunk -> 
+        .map { meta, chunk ->
             // Use meta.id as key for joining, keep original meta
             [meta.id, meta, chunk]
         }
@@ -54,7 +54,7 @@ workflow BAM_CALL_VARDICT_PARALLEL {
     CALLING_VARDICT_CHUNK(
         chunks_with_bam,
         fasta,
-        fasta_dir
+        fasta_fai
     )
     ch_versions = ch_versions.mix(CALLING_VARDICT_CHUNK.out.versions.first())
 

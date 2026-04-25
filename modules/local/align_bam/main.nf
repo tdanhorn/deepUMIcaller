@@ -1,7 +1,7 @@
 process ALIGN_BAM {
     tag "$meta.id"
     label 'alignment_intensive'
-    
+
     conda "bioconda::fgbio=2.0.2 bioconda::bwa=0.7.17 bioconda::samtools=1.16.1" 
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ? 
         'https://depot.galaxyproject.org/singularity/mulled-v2-69f5207f538e4de9ef3bae6f9a95c5af56a88ab8:82d3ec41f9f1227f7183d344be46f73365efa704-0' : 
@@ -9,7 +9,9 @@ process ALIGN_BAM {
 
     input:
     tuple val(meta), path(unmapped_bam)
-    path index_dir
+    path fasta    , stageAs: 'genome.fasta'
+    path dict     , stageAs: 'genome.dict'
+    path index_dir, stageAs: 'BWAindex'
     val sort
 
     output:
@@ -50,18 +52,23 @@ process ALIGN_BAM {
     }
 
     """
-    # The real path to the FASTA
-    FASTA=`find -L ./ -name "*.amb" | sed 's/.amb//'`
+    # Basename of the BWA index:
+    BWAIDX=(BWAindex/*.amb)
+    if [ ! -f "\$BWAIDX" ]; then
+        echo "Error: Invalid BWA index"
+        exit 1
+    fi
+    BWAIDX=\${BWAIDX%.amb}
 
     samtools fastq ${samtools_fastq_args} ${unmapped_bam} \\
-        | bwa mem ${bwa_args} -t $task.cpus -p -Y \$FASTA - \\
+        | bwa mem ${bwa_args} -t $task.cpus -p -Y "\$BWAIDX" - \\
         | fgbio -Xmx${fgbio_mem_gb}g \\
             --compression ${fgbio_zipper_bams_compression} \\
             --async-io=true \\
             ZipperBams \\
             --input /dev/stdin \\
             --unmapped ${unmapped_bam} \\
-            --ref \$FASTA \\
+            --ref genome.fasta \\
             --output ${fgbio_zipper_bams_output} \\
             --tags-to-reverse Consensus \\
             --tags-to-revcomp Consensus \\
@@ -89,5 +96,5 @@ process ALIGN_BAM {
         samtools: \$(echo \$(samtools --version 2>&1) | sed 's/^.*samtools //; s/Using.*\$//')
     END_VERSIONS
     """
-    
+
 }

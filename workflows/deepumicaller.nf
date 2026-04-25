@@ -128,20 +128,20 @@ include { CUSTOM_DUMPSOFTWAREVERSIONS                                       } fr
 
 workflow DEEPUMICALLER {
 
-    
-    if (params.ref_fasta) {
-        ch_ref_fasta = file(params.ref_fasta, checkIfExists: true)
-        ch_ref_fasta_dict = file("${ch_ref_fasta.parent/ch_ref_fasta.baseName}.dict", checkIfExists: true)
-        ch_ref_index_dir = ch_ref_fasta.parent
-    } else {
+    if (!params.ref_fasta) {
         log.error "No reference FASTA was specified (--ref_fasta)."
-        exit 1
     }
 
+    ch_ref_fasta = file(params.ref_fasta, checkIfExists: true)
+    ch_ref_fasta_fai_index = file(params.ref_fasta_fai ?: "${params.ref_fasta}.fai", checkIfExists: true)
+    ch_ref_fasta_dict = file(params.ref_fasta_dict ?: "${ch_ref_fasta.parent/ch_ref_fasta.baseName}.dict", checkIfExists: true)
+    // The index directory is the directory that contains the FASTA unless otherwise specified
+    ch_ref_index_dir = params.bwa ? Channel.fromPath(params.bwa).collect()
+                                  : ch_ref_fasta.parent
     ch_multiqc_files = channel.empty()
     ch_multiqc_config = channel.fromPath("$projectDir/assets/multiqc_config.yml", checkIfExists: true)
     ch_multiqc_custom_config = params.multiqc_config ? channel.fromPath(params.multiqc_config) : channel.empty()
-   
+
 
     // Create value channels for targets and global exons files (if provided)
     ch_targetsfile = params.targetsfile ? file(params.targetsfile, checkIfExists: true) : channel.empty()
@@ -152,10 +152,10 @@ workflow DEEPUMICALLER {
     BEDTOINTERVAL(targets_bed, ch_ref_fasta_dict, [])
 
 
-    
+
     // SUBWORKFLOW: Read in samplesheet, validate and stage input files
     INPUT_CHECK (
-        file(params.input), 
+        file(params.input),
         params.step
     )
 
@@ -171,7 +171,7 @@ workflow DEEPUMICALLER {
                             [], // we are not using any adapter fastas at the moment
                             false,
                             false)
-            
+
             reads_to_qc = TRIMREADS.out.reads
         } else {
             reads_to_qc = INPUT_CHECK.out.reads
@@ -181,7 +181,7 @@ workflow DEEPUMICALLER {
         FASTQC (
             reads_to_qc
         )
-        
+
         ch_multiqc_files = ch_multiqc_files.mix(FASTQC.out.zip.collect{it -> it[1]}.ifEmpty([]))
 
         // // Optional: Include fastqs split
@@ -189,7 +189,7 @@ workflow DEEPUMICALLER {
         //     SPLITFASTQ ( reads_to_qc )
         //     SPLITFASTQ.out.split_fastqs
         //     .transpose()
-        //     .map { meta, fastqs -> 
+        //     .map { meta, fastqs ->
         //         def new_meta = meta.clone()
         //         // Extract part ID from FASTQ filename using regex, e.g. "sample1_L001_R1_001.fastq.gz" -> "sample1"
         //         def match = fastqs[0].name =~ /^([^. _-]+)/
@@ -208,7 +208,7 @@ workflow DEEPUMICALLER {
 
         // Decide whether we clip the beginning and/or end of the reads or nothing
         if ( (params.left_clip > 0) || (params.right_clip > 0) ) {
-            TRIMBAM(FASTQTOBAM.out.bam, params.left_clip, params.right_clip)            
+            TRIMBAM(FASTQTOBAM.out.bam, params.left_clip, params.right_clip)
             bam_to_align = TRIMBAM.out.bam
         } else {
             bam_to_align = FASTQTOBAM.out.bam
@@ -221,7 +221,7 @@ workflow DEEPUMICALLER {
         // this would activate sorting the files
         // and would reduce the size of the files stored in the work directory.
         // it works with the test samples
-        ALIGNRAWBAM(bam_to_align, ch_ref_index_dir, false)
+        ALIGNRAWBAM(bam_to_align, ch_ref_fasta, ch_ref_fasta_dict, ch_ref_index_dir, false)
 
         SORTBAMRAW(ALIGNRAWBAM.out.bam)
         if (params.perform_qcs) {
@@ -246,12 +246,12 @@ workflow DEEPUMICALLER {
 
         // Handle split mode (with merging)
         branched_bams.split
-            .map { meta, bam -> 
+            .map { meta, bam ->
                 def sample = meta.sample
                 tuple(sample, meta, bam)
             }
             .groupTuple(by: 0)
-            .map { sample, metas, bams -> 
+            .map { sample, metas, bams ->
                 // Pick first meta deterministically by sorting
                 def sorted_metas = metas.sort { it -> it.id.toString() }
                 def new_meta = sorted_metas[0].clone()
@@ -278,7 +278,7 @@ workflow DEEPUMICALLER {
                 .flatMap { it -> it }
                 .concat(
                     SPLITBAMCHROM.out.unknown_bam
-                        .map { meta, bam -> 
+                        .map { meta, bam ->
                             def new_meta = meta.clone()
                             new_meta.id = "${meta.id}_unknown"
                             [new_meta, bam]
@@ -287,8 +287,8 @@ workflow DEEPUMICALLER {
                 .map { meta, bam -> [meta, bam] } // Ensure correct structure
         }else {
             // The BAI index is dropped here because downstream processes only require the BAM file and its metadata.  
-            def drop_bai_index = { meta, bam, _bai -> tuple(meta, bam) }  
-            aligned_raw_bam = aligned_raw_bam.map(drop_bai_index)  
+            def drop_bai_index = { meta, bam, _bai -> tuple(meta, bam) }
+            aligned_raw_bam = aligned_raw_bam.map(drop_bai_index)
         }
 
         // Final SORT for GROUPREADSBYUMI (TEMPLATE-COORDINATE SORTED)
@@ -313,26 +313,26 @@ workflow DEEPUMICALLER {
 
         // MODULE: Run fgbio CollecDuplexSeqMetrics
         COLLECTSEQMETRICS(GROUPREADSBYUMI.out.bam, [])
-        
+
         // Extract family_sizes file directly from dedicated output
         family_sizes_metrics = COLLECTSEQMETRICS.out.family_sizes
-        
+
         // When split_by_chrom is enabled, aggregate chromosome-specific files by sample
         if (params.split_by_chrom) {
             family_sizes_metrics = family_sizes_metrics
-                .map { meta, file -> 
+                .map { meta, file ->
                     // Extract original sample name (remove chromosome suffix like "_chr1", "_chr2", "_unknown")
                     def original_sample = meta.sample ?: meta.id.replaceAll(/_(chr[^_]+|unknown)$/, '')
                     tuple(original_sample, file)
                 }
                 .groupTuple(by: 0)  // Group by original sample name
-                .map { sample, files -> 
+                .map { sample, files ->
                     // Create new meta with original sample name
                     def new_meta = [id: sample, sample: sample]
                     tuple(new_meta, files.sort { it -> it.name })
                 }
         }
-        
+
         // Plot the family size metrics
         FAMILYMETRICS(family_sizes_metrics)
 
@@ -342,20 +342,20 @@ workflow DEEPUMICALLER {
 
         // MODULE: Run fgbio CollecDuplexSeqMetrics only on target
         COLLECTSEQMETRICSONTARGET(GROUPREADSBYUMI.out.bam, BEDTOINTERVAL.out.interval_list.first().map{it -> it[1]} )
-        
+
         // Extract family_sizes file directly from dedicated output
         family_sizes_metrics_ontarget = COLLECTSEQMETRICSONTARGET.out.family_sizes
-        
+
         // When split_by_chrom is enabled, aggregate chromosome-specific files by sample
         if (params.split_by_chrom) {
             family_sizes_metrics_ontarget = family_sizes_metrics_ontarget
-                .map { meta, file -> 
+                .map { meta, file ->
                     // Extract original sample name (remove chromosome suffix)
                     def original_sample = meta.sample ?: meta.id.replaceAll(/_(chr[^_]+|unknown)$/, '')
                     tuple(original_sample, file)
                 }
                 .groupTuple(by: 0)  // Group by original sample name
-                .map { sample, files -> 
+                .map { sample, files ->
                     // Create new meta with original sample name
                     def new_meta = [id: sample, sample: sample]
                     tuple(new_meta, files.sort { it -> it.name })
@@ -371,9 +371,9 @@ workflow DEEPUMICALLER {
 
         // MODULE: Run fgbio CallDuplexConsensusReads
         CALLCONSENSUSREADS(GROUPREADSBYUMI.out.bam)
-        
+
     }
-    
+
     if (params.step in ['mapping', 'groupreadsbyumi', 'unmapped_consensus']) {
 
         if (params.step == 'unmapped_consensus') {
@@ -384,7 +384,7 @@ workflow DEEPUMICALLER {
         }
 
         // MODULE: Align with bwa mem
-        ALIGNCONSENSUSBAM(called_consensus, ch_ref_index_dir, false)
+        ALIGNCONSENSUSBAM(called_consensus,ch_ref_fasta, ch_ref_fasta_dict, ch_ref_index_dir, false)
 
         SORTBAMALLMOLECULES(ALIGNCONSENSUSBAM.out.bam)
 
@@ -392,12 +392,12 @@ workflow DEEPUMICALLER {
 
             // Group BAMs by original sample name
             SORTBAMALLMOLECULES.out.bam
-            .map { meta, bam -> 
+            .map { meta, bam ->
                 def sample = meta.sample
                 tuple(sample, meta, bam)
             }
             .groupTuple(by: 0)
-            .map { sample, metas, bams -> 
+            .map { sample, metas, bams ->
                 def sorted_metas = metas.sort { it -> it.id.toString() }
                 def new_meta = sorted_metas[0].clone()
                 new_meta.id = sample
@@ -427,7 +427,7 @@ workflow DEEPUMICALLER {
         SORTBAMAMFILTERED(SAMTOOLSFILTERALLMOLECULES.out.bam)
 
         duplex_filtered_init_bam = SORTBAMAMFILTERED.out.bam
-        
+
         // store csv with all AM BAMs
         duplex_filtered_init_bam
             .map { meta, bam -> "sample,bam,parent_dna\n${meta.id},${params.outdir}/processing_files/all_molecules_reads_bam/${bam.name},${meta.parent_dna}\n" }
@@ -446,13 +446,13 @@ workflow DEEPUMICALLER {
         if (params.step == 'filterconsensus') {
             duplex_filtered_init_bam = INPUT_CHECK.out.reads
         }
-   
+
 
         // Group by meta.parent_dna
         ch_grouped_bams = duplex_filtered_init_bam.map { meta, bam -> tuple(meta.parent_dna, meta, bam) }
                 .groupTuple(by: 0)
                 .filter { _parent_dna, _metas, bams -> bams.size() >= 2 }
-                .map { parent_dna, metas, bams -> 
+                .map { parent_dna, metas, bams ->
                     // Pick first meta deterministically by sorting
                     def sorted_metas = metas.sort { it -> it.id.toString() }
                     def new_meta = sorted_metas[0].clone()
@@ -479,7 +479,7 @@ workflow DEEPUMICALLER {
         FILTERCONSENSUSREADSAM(duplex_filtered_bam, ch_ref_fasta)
         CLIPBAMAM(FILTERCONSENSUSREADSAM.out.bam, ch_ref_fasta)
         SORTBAMAMHQ(CLIPBAMAM.out.bam)
-        
+
         // join the bam and the bamindex channels to have
         // the ones from the same samples together
         SORTBAMAMHQ.out.bam
@@ -495,12 +495,12 @@ workflow DEEPUMICALLER {
         //
         // DUPLEX CALLS
         //
-    
+
         FILTERCONSENSUSREADSDUPLEX(duplex_filtered_bam, ch_ref_fasta)
 
         // MODULE: Hard clipping read pairs that overlap, and that go beyond the pair starting point
         CLIPBAM(FILTERCONSENSUSREADSDUPLEX.out.bam, ch_ref_fasta)
-        
+
 
         // MODULE: Sort BAM file
         SORTBAMDUPLEXCONS(CLIPBAM.out.bam)
@@ -518,7 +518,7 @@ workflow DEEPUMICALLER {
 
             SORTBAMDUPLEXCONS.out.bam.map{it -> [it[0], ch_global_exons_file, it[1]]}.set { duplex_filt_bam_n_globalbed }
             COVERAGEGLOBAL(duplex_filt_bam_n_globalbed, [])
-            
+
             SORTBAMDUPLEXCONS.out.bam.map{it -> [it[0], ch_targetsfile, it[1]]}.set { duplex_filt_bam_n_targetedbed }
             COVERAGETARGETED(duplex_filt_bam_n_targetedbed, [])
 
@@ -533,7 +533,7 @@ workflow DEEPUMICALLER {
     }
 
     if (params.step in ['mapping', 'groupreadsbyumi', 'unmapped_consensus', 'allmoleculesfile', 'filterconsensus', 'calling']) {
-    
+
         // Initialize variables for calling step entry point
         if (params.step == 'calling') {
             cons_duplex_bam = INPUT_CHECK.out.reads
@@ -554,11 +554,11 @@ workflow DEEPUMICALLER {
 
         // Mutation calling for all reads using parallel VarDict subworkflow
         // Set vardict_chunks=1 for single-node processing if needed
-        
+
         BAM_CALL_VARDICT_PARALLEL(
             cons_duplex_bam_bed,
             ch_ref_fasta,
-            ch_ref_index_dir
+            ch_ref_fasta_fai_index
         )
 
         // Postprocessing the BAM file to get exact coverage per position and allele

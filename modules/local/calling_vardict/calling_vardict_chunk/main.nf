@@ -1,16 +1,16 @@
 process CALLING_VARDICT_CHUNK {
     tag "$meta.id-${chunk_file.simpleName}"
     label 'variant_calling'
-    
+
     conda "bioconda::vardict-java=1.8.3"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'https://depot.galaxyproject.org/singularity/vardict-java:1.8.3--hdfd78af_0' :
-        'biocontainers/vardict-java:1.8.3--hdfd78af_0' }"    
+        'biocontainers/vardict-java:1.8.3--hdfd78af_0' }"
 
     input:
     tuple val(meta), path(chunk_file), path(bam), path(bam_index)
-    path fasta
-    path fasta_dir
+    path fasta    , stageAs: 'genome.fasta'
+    path fasta_fai, stageAs: 'genome.fasta.fai'
 
     output:
     tuple val(meta), path("*.genome.vcf"), emit: vcf
@@ -32,7 +32,7 @@ process CALLING_VARDICT_CHUNK {
     echo "Running vardict-java on chunk ${chunk_name}..."
 
     # Run vardict-java on this chunk
-    vardict-java -G ${fasta_dir}/${fasta} \
+    vardict-java -G genome.fasta \
         -N ${prefix} -b ${bam} \
         -c 1 -S 2 -E 3 -g 4 \
         $args \
@@ -76,7 +76,7 @@ process CALLING_VARDICT_CHUNK {
     fi
 
     echo "Successfully created ${chunk_name}.genome.vcf with \$data_lines data lines"
-    
+
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         vardict-java: 1.8.3
