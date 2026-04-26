@@ -18,7 +18,7 @@ process FAMILYSIZEMETRICS {
     def sample_name = "${meta.id}"
     prefix = "${meta.id}${prefix}"
     def confidence = task.ext.confidence ? "--confidence-level '${task.ext.confidence}' " : ""
-    
+
     // Handle single file or multiple files (list/collection)
     def input_files = [duplex_metrics].flatten().collect { file -> "--input-file ${file}" }.join(' ')    
     """
@@ -38,7 +38,7 @@ process FAMILYSIZEMETRICS {
     def prefix = task.ext.prefix ?: ""
     prefix = "${meta.id}${prefix}"
     """
-    touch ${prefix}.family_sizes_plot_n_stats.pdf \ 
+    touch ${prefix}.family_sizes_plot_n_stats.pdf \\
             ${prefix}.family_sizes_plot_n_stats.high.pdf
 
     cat <<-END_VERSIONS > versions.yml
